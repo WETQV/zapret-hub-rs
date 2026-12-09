@@ -145,7 +145,6 @@ fn release_from_api(repo: &'static str, which: &str) -> Result<Release> {
 
 /// `github.com/<repo>/releases/latest` redirects to `.../releases/tag/<tag>` and is not rate limited.
 fn latest_release_from_web(repo: &'static str) -> Result<Release> {
-    ensure_tls_provider();
     let client = Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(15))
@@ -225,19 +224,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Windows uses schannel; the Linux dev build needs a rustls crypto provider installed once.
-fn ensure_tls_provider() {
-    #[cfg(not(windows))]
-    {
-        static INSTALL: std::sync::Once = std::sync::Once::new();
-        INSTALL.call_once(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-        });
-    }
-}
-
 fn http_client() -> Result<Client> {
-    ensure_tls_provider();
     Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(15))

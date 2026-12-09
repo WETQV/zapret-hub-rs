@@ -11,18 +11,19 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 TARGET=x86_64-pc-windows-gnu
+TARGET_DIR=${CARGO_TARGET_DIR:-target}
 STAGE=dist/stage
 VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 ZIP="dist/portable/zapret-hub-${VERSION}-portable.zip"
 
 echo "==> Building Zapret Hub ${VERSION} for ${TARGET}"
-cargo build --release --target "${TARGET}"
+cargo build --locked --release --target "${TARGET}"
 
 echo "==> Staging bundle (same code path as the in-app updater)"
 rm -rf "${STAGE}"
 mkdir -p "${STAGE}"
-cargo run --quiet -- --stage-bundle "${STAGE}/bundle" ${BUNDLE_TAG:+--bundle-tag "${BUNDLE_TAG}"}
-cp "target/${TARGET}/release/zapret-hub-rs.exe" "${STAGE}/Zapret Hub.exe"
+cargo run --locked --quiet -- --stage-bundle "${STAGE}/bundle" ${BUNDLE_TAG:+--bundle-tag "${BUNDLE_TAG}"}
+cp "${TARGET_DIR}/${TARGET}/release/zapret-hub-rs.exe" "${STAGE}/Zapret Hub.exe"
 cp assets/builtin-whitelist.txt "${STAGE}/"
 
 echo "==> Packing ${ZIP}"

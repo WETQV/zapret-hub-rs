@@ -21,7 +21,7 @@ use crate::core::bundle_metadata::detect_bundle_version;
 use crate::core::bundle_update::{
     BundleUpdateOutcome, BundleUpdateStatus, PreparedBundleUpdate, apply_prepared_update,
     check_for_update as check_bundle_update, discard_prepared_update, ensure_hub_scripts,
-    prepare_update as prepare_bundle_update,
+    ensure_service_compatible, prepare_update as prepare_bundle_update,
 };
 use crate::core::config::{AppConfig, TelegramProxyMode, load_app_config, save_app_config};
 use crate::core::github::DownloadProgress;
@@ -806,7 +806,7 @@ impl ZapretHubApp {
             match result {
                 Ok(prepared) => self.bundle_update.ready = Some(prepared),
                 Err(error) => {
-                    self.bundle_update_failed(format!("Не удалось скачать bundle: {error:#}"))
+                    self.bundle_update_failed(format!("Не удалось подготовить bundle: {error:#}"))
                 }
             }
         }
@@ -816,6 +816,14 @@ impl ZapretHubApp {
             let bundle_path = self.bundle_path.clone();
             self.bundle_update.applying = Some(Task::spawn(&self.ctx, move || {
                 let status = refresh_runtime_status();
+                if let Err(error) = ensure_service_compatible(
+                    status.service_state,
+                    &bundle_path,
+                    &prepared.staged_bundle,
+                ) {
+                    let _ = discard_prepared_update(&prepared);
+                    return Err(error);
+                }
                 let service_was_running = status.service_state.is_active();
                 // A service install comes back as the service; a manual launch as the profile.
                 let profile_was_running = status.is_active() && !service_was_running;

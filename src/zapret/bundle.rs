@@ -8,13 +8,14 @@ use anyhow::{Result, anyhow};
 
 use crate::core::bundle_update::patch_profile_script;
 use crate::core::config::TelegramProxyMode;
+use crate::core::paths::{WINWS_IMAGES, bundle_engine_image, is_profile_script_name};
 use crate::core::process::{
     run_hidden_batch_wait, run_hidden_command_wait, run_visible_batch_detached,
     try_run_hidden_command,
 };
 use crate::core::status::{
-    TG_PROXY_IMAGE, WINDIVERT_SERVICES, WINWS_IMAGE, ZAPRET_SERVICE, has_process,
-    query_service_state, running_process_names,
+    TG_PROXY_IMAGE, WINDIVERT_SERVICES, ZAPRET_SERVICE, has_process, query_service_state,
+    running_process_names,
 };
 
 const MANAGED_WHITELIST_START: &str = "# Zapret Hub managed whitelist start";
@@ -155,11 +156,6 @@ pub(crate) fn discover_profiles(bundle_path: &Path) -> Result<Vec<BundleProfile>
     Ok(profiles)
 }
 
-fn is_profile_script_name(script_name: &str) -> bool {
-    let lower = script_name.to_ascii_lowercase();
-    lower.starts_with("general") && lower.ends_with(".bat")
-}
-
 fn profile_label_from_script_name(script_name: &str) -> String {
     let stem = script_name
         .strip_suffix(".bat")
@@ -225,6 +221,8 @@ fn start_profile(
         ));
     }
 
+    let engine_image = bundle_engine_image(bundle_path)
+        .ok_or_else(|| anyhow!("в папке bin не найдено ядро winws.exe или winws2.exe"))?;
     patch_profile_script(&profile_path)?;
     sync_vrchat_hostlist(bundle_path)?;
     sync_cf_media_hostlist(bundle_path, telegram_proxy)?;
@@ -237,7 +235,7 @@ fn start_profile(
     }
 
     run_hidden_batch_wait(&profile_path, bundle_path)?;
-    ensure_winws_started(bundle_path)?;
+    ensure_winws_started(bundle_path, engine_image)?;
 
     if telegram_proxy.enabled {
         thread::sleep(Duration::from_secs(2));
@@ -499,11 +497,11 @@ fn run_hidden_script(bundle_path: &Path, script_name: &str) -> Result<()> {
     run_hidden_batch_wait(&script_path, bundle_path)
 }
 
-/// The profile .bat only spawns winws.exe and exits, so give it a moment to actually appear.
-fn ensure_winws_started(bundle_path: &Path) -> Result<()> {
+/// The profile .bat spawns the engine and exits; wait for its process to appear.
+fn ensure_winws_started(bundle_path: &Path, engine_image: &str) -> Result<()> {
     let deadline = Instant::now() + WINWS_START_TIMEOUT;
     while Instant::now() < deadline {
-        if has_process(&running_process_names(), WINWS_IMAGE) {
+        if has_process(&running_process_names(), engine_image) {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(200));
@@ -511,12 +509,13 @@ fn ensure_winws_started(bundle_path: &Path) -> Result<()> {
 
     let service_running = query_service_state(ZAPRET_SERVICE).is_active();
     Err(anyhow!(if service_running {
-        "winws.exe не запустился: уже работает служба zapret. Удалите её в «Настройки → Служба»."
-            .to_owned()
+        format!(
+            "{engine_image} не запустился: уже работает служба zapret. Удалите её в «Настройки → Служба»."
+        )
     } else {
         format!(
-            "winws.exe не запустился. Проверьте, что антивирус не удалил {}",
-            bundle_path.join("bin").join(WINWS_IMAGE).display()
+            "{engine_image} не запустился. Проверьте, что антивирус не удалил {}",
+            bundle_path.join("bin").join(engine_image).display()
         )
     }))
 }
@@ -547,7 +546,7 @@ pub(crate) fn stop_runtime(bundle_path: &Path) -> Result<()> {
 fn request_runtime_stop(bundle_path: &Path) {
     try_run_hidden_command("sc", &["stop", ZAPRET_SERVICE], bundle_path);
     let processes = running_process_names();
-    for image_name in [WINWS_IMAGE, TG_PROXY_IMAGE] {
+    for image_name in WINWS_IMAGES.into_iter().chain([TG_PROXY_IMAGE]) {
         if has_process(&processes, image_name) {
             try_run_hidden_command("taskkill", &["/IM", image_name, "/T", "/F"], bundle_path);
         }
@@ -579,7 +578,7 @@ fn remaining_runtime_items() -> Vec<String> {
     }
 
     let processes = running_process_names();
-    for image_name in [WINWS_IMAGE, TG_PROXY_IMAGE] {
+    for image_name in WINWS_IMAGES.into_iter().chain([TG_PROXY_IMAGE]) {
         if has_process(&processes, image_name) {
             remaining.push(format!("процесс {image_name}"));
         }

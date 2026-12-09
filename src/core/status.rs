@@ -1,7 +1,8 @@
 //! Runtime status straight from Win32 (process snapshot + service manager).
 //! Polling used to spawn `tasklist` and `sc query` every two seconds.
 
-pub(crate) const WINWS_IMAGE: &str = "winws.exe";
+use crate::core::paths::WINWS_IMAGES;
+
 pub(crate) const TG_PROXY_IMAGE: &str = "TgWsProxy_windows.exe";
 pub(crate) const ZAPRET_SERVICE: &str = "zapret";
 pub(crate) const WINDIVERT_SERVICES: [&str; 2] = ["WinDivert", "WinDivert14"];
@@ -17,6 +18,10 @@ pub(crate) enum ServiceState {
 }
 
 impl ServiceState {
+    pub(crate) fn is_installed(self) -> bool {
+        matches!(self, Self::Stopped | Self::StopPending | Self::Running)
+    }
+
     pub(crate) fn is_active(self) -> bool {
         matches!(self, Self::Running | Self::StopPending)
     }
@@ -48,10 +53,14 @@ impl RuntimeStatus {
 pub(crate) fn refresh_runtime_status() -> RuntimeStatus {
     let processes = running_process_names();
     RuntimeStatus {
-        winws_running: has_process(&processes, WINWS_IMAGE),
+        winws_running: has_winws_process(&processes),
         telegram_proxy_running: has_process(&processes, TG_PROXY_IMAGE),
         service_state: query_service_state(ZAPRET_SERVICE),
     }
+}
+
+pub(crate) fn has_winws_process(names: &[String]) -> bool {
+    WINWS_IMAGES.iter().any(|image| has_process(names, image))
 }
 
 pub(crate) fn has_process(names: &[String], image_name: &str) -> bool {
@@ -152,9 +161,12 @@ mod tests {
 
     #[test]
     fn process_names_match_case_insensitively() {
-        let names = vec!["System".to_owned(), "WINWS.EXE".to_owned()];
-        assert!(has_process(&names, WINWS_IMAGE));
-        assert!(!has_process(&names, TG_PROXY_IMAGE));
+        for name in ["WINWS.EXE", "WinWs2.Exe"] {
+            let names = vec!["System".to_owned(), name.to_owned()];
+            assert!(has_winws_process(&names));
+            assert!(!has_process(&names, TG_PROXY_IMAGE));
+        }
+        assert!(!has_winws_process(&[TG_PROXY_IMAGE.to_owned()]));
     }
 
     #[test]

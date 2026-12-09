@@ -15,9 +15,9 @@ The application first looks for `bundle/` next to the installed executable.
 
 ## Release with GitHub Actions (recommended)
 
-1. Bump `version` in `Cargo.toml`, write `docs/RELEASE_NOTES_<version>.md`, merge to `main`.
+1. Bump `version` in `Cargo.toml`, refresh `Cargo.lock`, write `docs/RELEASE_NOTES_<version>.md`, merge to `main`.
 2. Tag and push: `git tag v<version> && git push origin v<version>`.
-3. The `Build release packages` workflow builds the installer and the portable zip on a
+3. The `Build release packages` workflow runs the Rust tests, builds the installer and the portable zip on a
    Windows runner and attaches them (plus `latest.json`) to the release, creating it from the
    release notes if needed. It can also be started by hand from the Actions tab.
 
@@ -57,7 +57,9 @@ Current update support is installer-based:
 
 Installing a newer version upgrades the existing install in place.
 
-Before replacing `bundle/`, the installer backs up and then restores user-owned lists, `ACTIVE_DISCORD_UDP.bin`, `ACTIVE_GAME_UDP.bin`, Game Filter state, and diagnostic logs. A failed restore leaves its timestamped backup next to the installation for recovery.
+Before replacing `bundle/`, the installer backs up and then restores user-owned lists, `ACTIVE_DISCORD_UDP.bin`, `ACTIVE_GAME_UDP.bin`, Game Filter and YouTube WS settings, and diagnostic logs. A failed restore leaves its timestamped backup next to the installation for recovery.
+
+An engine change (Flowseal 1.x ↔ 2.x) requires reinstalling an existing `zapret` service because Windows stores its engine path and arguments. For in-app updates, remove the old service before retrying. When upgrading with the installer, run it as administrator if you use the service so it can remove the old registration. Reinstall the service via `service.bat` after the upgrade.
 
 `latest.json` is generated so a future app-side update checker can compare versions against a hosted manifest.
 

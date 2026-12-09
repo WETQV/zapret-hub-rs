@@ -16,7 +16,7 @@ $bundleTarget = Join-Path $stagePath "bundle"
 
 Push-Location $projectRoot
 try {
-    cargo build --release
+    cargo build --locked --release
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
 
     if (Test-Path -LiteralPath $stagePath) {
@@ -25,7 +25,7 @@ try {
     New-Item -ItemType Directory -Force -Path $stagePath | Out-Null
 
     # Debug build: console subsystem and an asInvoker manifest, so it runs without UAC.
-    $stageArgs = @("run", "--quiet", "--", "--stage-bundle", $bundleTarget)
+    $stageArgs = @("run", "--locked", "--quiet", "--", "--stage-bundle", $bundleTarget)
     if ($BundleTag) { $stageArgs += @("--bundle-tag", $BundleTag) }
     & cargo @stageArgs
     if ($LASTEXITCODE -ne 0) { throw "bundle staging failed with exit code $LASTEXITCODE" }
