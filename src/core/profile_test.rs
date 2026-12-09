@@ -8,8 +8,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 
 use crate::core::bundle_update::patch_profile_script;
-use crate::core::process::hidden_command;
-use crate::core::status::{WINWS_IMAGE, has_process, running_process_names};
+use crate::core::paths::{WINWS_IMAGES, bundle_engine_image};
+use crate::core::process::{hidden_command, run_hidden_batch_wait};
+use crate::core::status::{has_process, has_winws_process, running_process_names};
 use crate::zapret::bundle::BundleProfile;
 
 const PROFILE_WARMUP: Duration = Duration::from_secs(4);
@@ -111,8 +112,8 @@ pub(crate) fn preflight(bundle_path: &Path, request: &ProfileTestRequest) -> Res
     if request.profiles.is_empty() {
         anyhow::bail!("выберите хотя бы один профиль");
     }
-    if !bundle_path.join("bin").join(WINWS_IMAGE).is_file() {
-        anyhow::bail!("в bundle не найден bin\\winws.exe");
+    if bundle_engine_image(bundle_path).is_none() {
+        anyhow::bail!("в папке bin не найдено ядро winws.exe или winws2.exe");
     }
     Ok(())
 }
@@ -306,15 +307,9 @@ fn load_dpi_targets() -> Result<Vec<Target>> {
 }
 
 fn start_profile(bundle_path: &Path, profile: &BundleProfile) -> Result<()> {
-    patch_profile_script(&bundle_path.join(profile.script_name()))?;
-    hidden_command("cmd")
-        .arg("/C")
-        .arg(bundle_path.join(profile.script_name()))
-        .current_dir(bundle_path)
-        .env("NO_UPDATE_CHECK", "1")
-        .status()
-        .with_context(|| format!("failed to launch {}", profile.script_name()))?;
-    Ok(())
+    let script_path = bundle_path.join(profile.script_name());
+    patch_profile_script(&script_path)?;
+    run_hidden_batch_wait(&script_path, bundle_path)
 }
 
 fn run_profile_checks(
@@ -534,16 +529,20 @@ fn ping(host: &str, bundle_path: &Path) -> Result<bool> {
 }
 
 fn stop_test_winws(bundle_path: &Path) {
-    if !has_process(&running_process_names(), WINWS_IMAGE) {
+    let processes = running_process_names();
+    if !has_winws_process(&processes) {
         return;
     }
-    let _ = hidden_command("taskkill")
-        .args(["/IM", WINWS_IMAGE, "/T", "/F"])
-        .current_dir(bundle_path)
-        .status();
+    for image in WINWS_IMAGES {
+        if has_process(&processes, image) {
+            let _ = hidden_command("taskkill")
+                .args(["/IM", image, "/T", "/F"])
+                .current_dir(bundle_path)
+                .status();
+        }
+    }
     let deadline = std::time::Instant::now() + WINWS_EXIT_TIMEOUT;
-    while has_process(&running_process_names(), WINWS_IMAGE) && std::time::Instant::now() < deadline
-    {
+    while has_winws_process(&running_process_names()) && std::time::Instant::now() < deadline {
         thread::sleep(Duration::from_millis(100));
     }
 }

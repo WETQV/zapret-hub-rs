@@ -24,16 +24,18 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Resolve release tag and check version
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          TAG="${{ inputs.tag }}"
+          TAG="$INPUT_TAG"
           [ -n "$TAG" ] || TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
           CARGO_VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          if [ "$VERSION" != "$CARGO_VERSION" ]; then
+          if [ "$TAG" != "v$CARGO_VERSION" ]; then
             echo "Tag $TAG does not match Cargo.toml version $CARGO_VERSION" >&2
             exit 1
           fi
@@ -41,13 +43,16 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Run Rust tests
+        run: cargo test --locked
 
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
@@ -58,6 +63,22 @@ jobs:
         shell: pwsh
         run: ./packaging/build-installer.ps1
 
+      - name: Check installer on Windows
+        shell: pwsh
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP "Zapret Hub Release Smoke Test"
+          $installer = "dist/installer/zapret-hub-setup-$env:VERSION.exe"
+          $process = Start-Process -FilePath $installer -ArgumentList @(
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$installDir`""
+          ) -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Installer exit code: $($process.ExitCode)" }
+
+          foreach ($file in @('Zapret Hub.exe', 'bundle\ZapretBundle.version.json', 'bundle\TgWsProxy_windows.exe')) {
+            if (!(Test-Path -LiteralPath (Join-Path $installDir $file) -PathType Leaf)) {
+              throw "Installer did not deploy $file"
+            }
+          }
+
       - name: Pack portable zip
         shell: pwsh
         run: |
@@ -67,11 +88,13 @@ jobs:
           Compress-Archive -Path $stage -DestinationPath "dist/portable/zapret-hub-$env:VERSION-portable.zip" -Force
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: zapret-hub-windows
+          if-no-files-found: error
           path: |
             dist/installer/*.exe
+            dist/installer/latest.json
             dist/portable/*.zip
 
       - name: Upload to release
@@ -79,9 +102,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            NOTES="docs/RELEASE_NOTES_${VERSION}.md"
-            [ -f "$NOTES" ] || { echo "Release notes for $VERSION" > "$NOTES"; }
-            gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "Zapret Hub $VERSION" --notes-file "$NOTES"
+          assets=("dist/installer/zapret-hub-setup-${VERSION}.exe" dist/installer/latest.json "dist/portable/zapret-hub-${VERSION}-portable.zip")
+          for asset in "${assets[@]}"; do
+            [ -s "$asset" ] || { echo "Missing release asset: $asset" >&2; exit 1; }
+          done
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag \
+              --title "Zapret Hub $VERSION" --notes-file "docs/RELEASE_NOTES_${VERSION}.md"
           fi
-          gh release upload "$RELEASE_TAG" dist/installer/*.exe dist/installer/latest.json dist/portable/*.zip --clobber

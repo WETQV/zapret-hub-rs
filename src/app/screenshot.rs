@@ -68,9 +68,9 @@ impl ZapretHubApp {
                 let path = tour.dir.join(format!("{}-{}.png", tour.step, page.id()));
                 let repaint = ctx.clone();
                 ctx.request_screenshot(move |image| {
-                    let [width, height] = image.size;
+                    let [width, height] = image.resolution();
                     let rgba: Vec<u8> = image
-                        .pixels
+                        .pixels()
                         .iter()
                         .flat_map(|pixel| pixel.to_array())
                         .collect();

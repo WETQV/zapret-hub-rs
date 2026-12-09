@@ -9,8 +9,11 @@ use serde::Serialize;
 
 use crate::core::bundle_metadata::detect_bundle_version;
 use crate::core::github::{self, DownloadProgress, ReleaseAsset};
-use crate::core::paths::{has_profile_script, is_valid_bundle_dir};
+use crate::core::paths::{
+    WINWS_IMAGES, bundle_engine_image, is_profile_script_name, is_valid_bundle_dir,
+};
 use crate::core::profile_test::PROFILE_TEST_PING_TARGETS;
+use crate::core::status::ServiceState;
 use crate::core::tg_proxy_update::{
     TG_PROXY_ASSET_NAME, TG_PROXY_VERSION_FILE_NAME, check_for_update as check_tg_proxy_update,
     install_update as install_tg_proxy_update,
@@ -22,8 +25,8 @@ const SHA256SUMS_FILE_NAME: &str = "SHA256SUMS.txt";
 const UPSTREAM_UPDATE_CHECK_FLAG_RELATIVE_PATH: &str = "utils/check_updates.enabled";
 const PROFILE_TEST_TARGETS_HEADING: &str =
     "### Public network endpoints (PING-only, not used as DNS resolvers)";
-const UPSTREAM_WINWS_LAUNCH: &str = r#"start "zapret: %~n0" /min "%BIN%winws.exe""#;
-const HIDDEN_WINWS_LAUNCH: &str = r#"start "" /B "%BIN%winws.exe""#;
+const UPSTREAM_WINWS_START: &str = r#"start "zapret: %~n0" /min "#;
+const HIDDEN_WINWS_START: &str = r#"start "" /B "#;
 const RENAME_ATTEMPTS: u32 = 6;
 
 const GITHUB_HOSTLIST_ENTRIES: &[&str] = &[
@@ -48,6 +51,7 @@ const PRESERVED_RELATIVE_FILES: &[&str] = &[
     "bin/ACTIVE_DISCORD_UDP.bin",
     "bin/ACTIVE_GAME_UDP.bin",
     "utils/game_filter.enabled",
+    "utils/youtube_ws.enabled",
     "tgproxy-runtime.log",
     "tgproxy-launch.log",
 ];
@@ -114,6 +118,23 @@ pub(crate) fn prepare_update(
             Err(error)
         }
     }
+}
+
+/// Windows stores the engine path and command-line arguments in the registered service.
+/// The 1.x arguments cannot be reused with winws2, even if the old service is stopped.
+pub(crate) fn ensure_service_compatible(
+    service: ServiceState,
+    bundle_path: &Path,
+    staged_bundle: &Path,
+) -> Result<()> {
+    if service.is_installed()
+        && bundle_engine_image(bundle_path) != bundle_engine_image(staged_bundle)
+    {
+        anyhow::bail!(
+            "обновление меняет ядро Zapret. Удалите службу zapret в «Настройки → Служба», повторите обновление и установите службу заново в service.bat"
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn apply_prepared_update(
@@ -243,15 +264,12 @@ fn find_source_bundle_root(extract_dir: &Path) -> Result<PathBuf> {
     }
 
     Err(anyhow!(
-        "в архиве не найден bundle zapret (bin, lists, general*.bat)"
+        "в архиве нет полного набора Flowseal: нужны bin/winws.exe или bin/winws2.exe (с папкой lua), lists, service.bat и профиль general*.bat"
     ))
 }
 
 fn is_source_bundle_dir(path: &Path) -> bool {
-    path.join("bin").join("winws.exe").is_file()
-        && path.join("lists").is_dir()
-        && path.join("service.bat").is_file()
-        && has_profile_script(path)
+    path.join("service.bat").is_file() && is_valid_bundle_dir(path)
 }
 
 fn stage_bundle(
@@ -454,25 +472,23 @@ fn patch_profile_scripts(bundle_root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Upstream starts winws.exe with `start ... /min`, which leaves a minimized console window
+/// Upstream starts the engine with `start ... /min`, which leaves a minimized console window
 /// in the taskbar. `/B` keeps it inside the invisible console of the hidden `cmd /C`.
 /// Idempotent; returns whether the file changed.
 pub(crate) fn patch_profile_script(script_path: &Path) -> Result<bool> {
     let content = fs::read_to_string(script_path)
         .with_context(|| format!("failed to read {}", script_path.display()))?;
-    if !content.contains(UPSTREAM_WINWS_LAUNCH) {
-        return Ok(false);
+    for image in WINWS_IMAGES {
+        let executable = format!(r#""%BIN%{image}""#);
+        let original = format!("{UPSTREAM_WINWS_START}{executable}");
+        if content.contains(&original) {
+            let updated = content.replace(&original, &format!("{HIDDEN_WINWS_START}{executable}"));
+            fs::write(script_path, updated)
+                .with_context(|| format!("failed to write {}", script_path.display()))?;
+            return Ok(true);
+        }
     }
-
-    let updated = content.replace(UPSTREAM_WINWS_LAUNCH, HIDDEN_WINWS_LAUNCH);
-    fs::write(script_path, updated)
-        .with_context(|| format!("failed to write {}", script_path.display()))?;
-    Ok(true)
-}
-
-fn is_profile_script_name(script_name: &str) -> bool {
-    let lower = script_name.to_ascii_lowercase();
-    lower.starts_with("general") && lower.ends_with(".bat")
+    Ok(false)
 }
 
 fn disable_upstream_update_checks(bundle_root: &Path) -> Result<()> {
@@ -656,7 +672,7 @@ fn replace_in_place(bundle_path: &Path, staged_bundle: &Path) -> Result<()> {
     }
 }
 
-/// Upstream-owned files that disappeared in the new release: old profiles and fake payloads.
+/// Upstream-owned files that disappeared in the new release: old profiles, payloads and engines.
 fn remove_stale_upstream_files(bundle_path: &Path, staged_bundle: &Path) -> Result<()> {
     for entry in fs::read_dir(bundle_path)? {
         let entry = entry?;
@@ -674,12 +690,11 @@ fn remove_stale_upstream_files(bundle_path: &Path, staged_bundle: &Path) -> Resu
         for entry in fs::read_dir(&bin_dir)? {
             let entry = entry?;
             let name = entry.file_name();
-            let is_fake = name
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .ends_with(".bin");
+            let lower = name.to_string_lossy().to_ascii_lowercase();
+            let is_upstream_file =
+                lower.ends_with(".bin") || WINWS_IMAGES.contains(&lower.as_str());
             if entry.file_type()?.is_file()
-                && is_fake
+                && is_upstream_file
                 && !staged_bundle.join("bin").join(&name).exists()
             {
                 fs::remove_file(entry.path())?;
@@ -838,11 +853,13 @@ set "FAILED="
 
 call :stop_service zapret
 call :kill_process winws.exe
+call :kill_process winws2.exe
 call :kill_process TgWsProxy_windows.exe
 call :stop_service WinDivert
 call :stop_service WinDivert14
 call :verify_service_stopped zapret
 call :verify_process_stopped winws.exe
+call :verify_process_stopped winws2.exe
 call :verify_process_stopped TgWsProxy_windows.exe
 call :verify_service_stopped WinDivert
 call :verify_service_stopped WinDivert14
@@ -912,11 +929,13 @@ set "FAILED="
 
 call :stop_service zapret
 call :kill_process winws.exe
+call :kill_process winws2.exe
 call :kill_process TgWsProxy_windows.exe
 call :stop_service WinDivert
 call :stop_service WinDivert14
 call :verify_service_stopped zapret
 call :verify_process_stopped winws.exe
+call :verify_process_stopped winws2.exe
 call :verify_process_stopped TgWsProxy_windows.exe
 call :verify_service_stopped WinDivert
 call :verify_service_stopped WinDivert14
@@ -1030,67 +1049,100 @@ mod tests {
     }
 
     #[test]
-    fn profile_script_patch_hides_winws_console_and_is_idempotent() -> Result<()> {
+    fn profile_script_patch_hides_both_engines_and_preserves_args() -> Result<()> {
         let root = temp_root("zapret-hub-profile-script-patch-test")?;
         let script = root.join("general (ALT).bat");
-        fs::write(
-            &script,
-            format!("@echo off\r\n{UPSTREAM_WINWS_LAUNCH} --wf-tcp=80\r\n"),
-        )?;
+        for image in ["winws.exe", "winws2.exe"] {
+            let args = "--wf-tcp=80 ^\r\n--debug\r\n";
+            fs::write(
+                &script,
+                format!("@echo off\r\n{UPSTREAM_WINWS_START}\"%BIN%{image}\" {args}"),
+            )?;
 
-        assert!(patch_profile_script(&script)?);
-        assert!(!patch_profile_script(&script)?);
-        let content = fs::read_to_string(&script)?;
-        assert!(content.contains(HIDDEN_WINWS_LAUNCH));
-        assert!(!content.contains("/min"));
+            assert!(patch_profile_script(&script)?);
+            assert!(!patch_profile_script(&script)?);
+            assert_eq!(
+                fs::read_to_string(&script)?,
+                format!("@echo off\r\n{HIDDEN_WINWS_START}\"%BIN%{image}\" {args}")
+            );
+        }
 
         fs::remove_dir_all(root)?;
         Ok(())
     }
 
     #[test]
-    fn zip_archive_with_top_level_folder_is_extracted_and_found() -> Result<()> {
+    fn bundled_zip_layouts_are_extracted_and_found() -> Result<()> {
         use std::io::Write;
 
         let root = temp_root("zapret-hub-zip-extract-test")?;
-        let mut buffer = Cursor::new(Vec::new());
-        {
-            let mut writer = zip::ZipWriter::new(&mut buffer);
-            let options = zip::write::SimpleFileOptions::default();
-            for name in [
-                "zapret-discord-youtube-1.10.4/bin/winws.exe",
-                "zapret-discord-youtube-1.10.4/lists/list-general.txt",
-                "zapret-discord-youtube-1.10.4/service.bat",
-                "zapret-discord-youtube-1.10.4/general (ALT13).bat",
-            ] {
-                writer.start_file(name, options)?;
-                writer.write_all(b"x")?;
+        for (tag, engine) in [("1.10.4", "winws.exe"), ("2.0.0", "winws2.exe")] {
+            let folder = format!("zapret-discord-youtube-{tag}");
+            let extract_dir = root.join(tag);
+            let mut buffer = Cursor::new(Vec::new());
+            {
+                let mut writer = zip::ZipWriter::new(&mut buffer);
+                let options = zip::write::SimpleFileOptions::default();
+                let exe_path = format!("bin/{engine}");
+                let mut files = vec![
+                    exe_path.as_str(),
+                    "lists/list-general.txt",
+                    "service.bat",
+                    "general (ALT13).bat",
+                ];
+                if tag == "2.0.0" {
+                    files.push("lua/zapret-lib.lua");
+                }
+                for name in files {
+                    writer.start_file(format!("{folder}/{name}"), options)?;
+                    writer.write_all(b"x")?;
+                }
+                writer.finish()?;
             }
-            writer.finish()?;
+            extract_zip(buffer.get_ref(), &extract_dir)?;
+            let found = find_source_bundle_root(&extract_dir)?;
+            assert_eq!(found, extract_dir.join(folder));
+            assert_eq!(bundle_engine_image(&found), Some(engine));
         }
-
-        extract_zip(buffer.get_ref(), &root.join("extract"))?;
-        let found = find_source_bundle_root(&root.join("extract"))?;
-        assert!(found.ends_with("zapret-discord-youtube-1.10.4"));
 
         fs::remove_dir_all(root)?;
         Ok(())
     }
 
     #[test]
-    fn replace_in_place_updates_files_and_drops_stale_profiles() -> Result<()> {
+    fn engine_change_requires_removing_even_a_stopped_service() -> Result<()> {
+        let root = temp_root("zapret-hub-engine-change-test")?;
+        let current = root.join("current");
+        let staged = root.join("staged");
+        write_minimal_source_bundle(&current)?;
+        write_zapret2_source_bundle(&staged)?;
+
+        assert!(ensure_service_compatible(ServiceState::Stopped, &current, &staged).is_err());
+        assert!(ensure_service_compatible(ServiceState::Running, &current, &staged).is_err());
+        ensure_service_compatible(ServiceState::NotInstalled, &current, &staged)?;
+        ensure_service_compatible(ServiceState::Running, &staged, &staged)?;
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn replace_in_place_drops_stale_profiles_payloads_and_engine() -> Result<()> {
         let root = temp_root("zapret-hub-replace-in-place-test")?;
         let current = root.join("bundle");
         let staged = root.join("staged");
         write_minimal_source_bundle(&current)?;
         fs::write(current.join("general (OLD).bat"), "old")?;
         fs::write(current.join("bin").join("old_fake.bin"), "old")?;
-        write_minimal_source_bundle(&staged)?;
+        write_zapret2_source_bundle(&staged)?;
         fs::write(staged.join("service.bat"), "new")?;
 
         replace_in_place(&current, &staged)?;
 
         assert_eq!(fs::read_to_string(current.join("service.bat"))?, "new");
+        assert!(!current.join("bin/winws.exe").exists());
+        assert_eq!(bundle_engine_image(&current), Some("winws2.exe"));
+        assert!(is_valid_bundle_dir(&current));
         assert!(!current.join("general (OLD).bat").exists());
         assert!(!current.join("bin").join("old_fake.bin").exists());
         assert!(current.join("general (ALT11).bat").exists());
@@ -1365,6 +1417,14 @@ mod tests {
         Ok(())
     }
 
+    fn write_zapret2_source_bundle(bundle: &Path) -> Result<()> {
+        write_minimal_source_bundle(bundle)?;
+        fs::rename(bundle.join("bin/winws.exe"), bundle.join("bin/winws2.exe"))?;
+        fs::create_dir_all(bundle.join("lua"))?;
+        fs::write(bundle.join("lua/zapret-lib.lua"), "-- fixture")?;
+        Ok(())
+    }
+
     fn write_minimal_source_bundle(bundle: &Path) -> Result<()> {
         fs::create_dir_all(bundle.join("bin"))?;
         fs::create_dir_all(bundle.join("lists"))?;
@@ -1447,7 +1507,7 @@ mod live_tests {
         assert!(!bundle.join("general (OLD).bat").exists());
         assert!(bundle.join("hub").join("telegram_proxy.cmd").is_file());
         let profile = fs::read_to_string(bundle.join("general (ALT).bat"))?;
-        assert!(profile.contains(HIDDEN_WINWS_LAUNCH) && !profile.contains(UPSTREAM_WINWS_LAUNCH));
+        assert!(profile.contains(HIDDEN_WINWS_START) && !profile.contains(UPSTREAM_WINWS_START));
         assert!(!prepared.work_dir.exists());
         assert_eq!(
             fs::read_dir(&root)?.count(),

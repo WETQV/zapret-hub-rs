@@ -320,7 +320,7 @@ impl ZapretHubApp {
                         let off = palette.muted;
                         pill(
                             ui,
-                            if self.status.winws_running { "winws работает" } else { "winws остановлен" },
+                            if self.status.winws_running { "Ядро запущено" } else { "Ядро остановлено" },
                             if self.status.winws_running { on } else { off },
                         );
                         if self.config.launch_telegram_proxy_for_profiles || self.status.telegram_proxy_running {
@@ -1075,7 +1075,7 @@ impl ZapretHubApp {
         page_title(
             ui,
             "Обновления",
-            "Bundle — это сам zapret от Flowseal: winws.exe, профили и списки доменов.",
+            "Bundle — это набор Flowseal: ядро Zapret, профили и списки доменов.",
         );
         self.bundle_update_card(ui);
         self.tg_update_card(ui);
@@ -1210,7 +1210,7 @@ impl ZapretHubApp {
             changed |= toggle_row(
                 ui,
                 "Выключать обход при выходе",
-                "Если выключить, winws.exe продолжит работать после закрытия Zapret Hub.",
+                "Если выключить, ядро Zapret продолжит работать после закрытия Zapret Hub.",
                 &mut self.config.stop_on_exit,
                 true,
             );

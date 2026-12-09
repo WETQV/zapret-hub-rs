@@ -88,7 +88,7 @@ procedure StopZapretRuntime();
 begin
   ExecQuiet('taskkill /IM "Zapret Hub.exe" /T /F');
   ExecQuiet('taskkill /FI "WINDOWTITLE eq zapret:*" /T /F');
-  ExecQuiet('taskkill /IM winws.exe /T /F');
+  ExecQuiet('taskkill /IM winws.exe /IM winws2.exe /T /F');
   ExecQuiet('taskkill /IM TgWsProxy_windows.exe /T /F');
   ExecQuiet('sc stop zapret');
   ExecQuiet('sc stop WinDivert');
@@ -122,6 +122,7 @@ begin
   BackupBundleFile('bin\ACTIVE_DISCORD_UDP.bin');
   BackupBundleFile('bin\ACTIVE_GAME_UDP.bin');
   BackupBundleFile('utils\game_filter.enabled');
+  BackupBundleFile('utils\youtube_ws.enabled');
   BackupBundleFile('tgproxy-runtime.log');
   BackupBundleFile('tgproxy-launch.log');
 end;
@@ -156,6 +157,7 @@ begin
     RestoreBundleFile('bin\ACTIVE_DISCORD_UDP.bin') and
     RestoreBundleFile('bin\ACTIVE_GAME_UDP.bin') and
     RestoreBundleFile('utils\game_filter.enabled') and
+    RestoreBundleFile('utils\youtube_ws.enabled') and
     RestoreBundleFile('tgproxy-runtime.log') and
     RestoreBundleFile('tgproxy-launch.log');
 

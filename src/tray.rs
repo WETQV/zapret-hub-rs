@@ -14,7 +14,7 @@ pub(crate) enum TrayCommand {
 
 #[cfg(windows)]
 mod imp {
-    use std::sync::mpsc::Sender;
+    use std::sync::{Arc, mpsc::Sender};
 
     use eframe::egui;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -87,7 +87,7 @@ mod imp {
                 }
             }));
 
-            MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
                 let command = match event.id().as_ref() {
                     ID_SHOW => TrayCommand::Show,
                     ID_TOGGLE => TrayCommand::Toggle,
@@ -96,7 +96,7 @@ mod imp {
                 };
                 let _ = sender.send(command);
                 ctx.request_repaint();
-            }));
+            })));
 
             Ok(Self {
                 icon,
@@ -138,7 +138,7 @@ mod imp {
     impl Drop for Tray {
         fn drop(&mut self) {
             TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
-            MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
+            MenuEvent::set_event_handler(None);
         }
     }
 
